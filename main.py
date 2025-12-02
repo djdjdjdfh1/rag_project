@@ -95,13 +95,16 @@ def setup_rag_system(
     print("✓ Retriever 생성 완료")
     
     # 4. RAG 파이프라인 생성
-    print("\n[4/5] RAG 파이프라인 생성 중...")
+    print("\n[4/5] LangGraph CRAG 파이프라인 생성 중...")
+    print("  - 문서 관련성 평가: LLM 기반 자동 평가")
+    print("  - 웹 검색 폴백: 관련 문서 없을 시 Tavily API 활용")
     pipeline = create_rag_pipeline(
         retriever,
         llm_model="gpt-4o-mini",
-        temperature=0.0
+        temperature=0.0,
+        use_langgraph=True
     )
-    print("✓ RAG 파이프라인 생성 완료")
+    print("✓ LangGraph CRAG 파이프라인 생성 완료")
     
     print("\n[5/5] RAG 시스템 설정 완료!")
     print("="*60)
