@@ -24,6 +24,7 @@ warnings.filterwarnings("ignore")
 class CRAGState(TypedDict):
     """CRAG 파이프라인의 상태"""
     question: str
+    original_question: str  # 최적화 전 원본 질문
     documents: List[Document]
     document_scores: List[float]  # similarity scores
     filtered_documents: List[Document]
@@ -109,6 +110,31 @@ class LangGraphRAGPipeline:
         
         return grade_prompt | structured_grader
     
+    def _setup_query_rewriter(self):
+        """웹 검색용 쿼리 최적화 LLM 설정"""
+        rewrite_prompt = ChatPromptTemplate.from_messages([
+            ("system", """당신은 사용자의 질문을 웹 검색에 최적화된 키워드로 변환하는 전문가입니다.
+
+원칙:
+1. 질문의 핵심 키워드를 추출하세요.
+2. 검색에 불필요한 존댓말, 인사말 제거하세요.
+3. 검색 엔진이 잘 이해할 수 있는 간결한 형태로 변환하세요.
+4. 중요한 지역명, 카테고리명을 강조하세요.
+5. 한국어 또는 영문 키워드 조합으로 작성하세요.
+
+예시:
+- 입력: "서울시 여의도 공원 근처에 있는 동물병원을 알려주세요"
+- 출력: "여의도 공원 동물병원"
+
+- 입력: "강아지 피부 질환에 대해 알고 싶어요"
+- 출력: "강아지 피부질환 증상 치료"
+
+최적화된 검색 쿼리만 반환하세요 (설명 없이)."""),
+            ("human", "{question}")
+        ])
+        
+        return rewrite_prompt | self.llm | StrOutputParser()
+    
     def _build_graph(self):
         """LangGraph 상태 그래프 구축"""
         workflow = StateGraph(CRAGState)
@@ -116,6 +142,7 @@ class LangGraphRAGPipeline:
         # 노드들 정의
         workflow.add_node("retrieve", self._retrieve_node)
         workflow.add_node("grade_documents", self._grade_documents_node)
+        workflow.add_node("query_rewrite", self._query_rewrite_node)
         workflow.add_node("web_search", self._web_search_node)
         workflow.add_node("generate", self._generate_node)
         
@@ -127,9 +154,10 @@ class LangGraphRAGPipeline:
             self._decide_to_generate,
             {
                 "generate": "generate",
-                "web_search": "web_search"
+                "web_search": "query_rewrite"
             }
         )
+        workflow.add_edge("query_rewrite", "web_search")
         workflow.add_edge("web_search", "generate")
         workflow.add_edge("generate", END)
         
@@ -183,7 +211,8 @@ class LangGraphRAGPipeline:
         return {
             'documents': documents,
             'document_scores': scores,
-            'question': question
+            'question': question,
+            'original_question': question  # 원본 질문 저장
         }
     
     def _grade_documents_node(self, state: CRAGState) -> dict:
@@ -305,16 +334,45 @@ class LangGraphRAGPipeline:
                     print(f"   → 웹 검색 API를 사용할 수 없어 내부 문서로 진행")
                 return "generate"
     
-    def _web_search_node(self, state: CRAGState) -> dict:
-        """웹 검색 노드 (웹 검색 결과를 우선순위 높게 배치)"""
+    def _query_rewrite_node(self, state: CRAGState) -> dict:
+        """웹 검색용 쿼리 최적화 노드"""
         question = state["question"]
+        
+        if self.debug:
+            print("\n" + "="*80)
+            print("📍 [3-1/5] QUERY REWRITE NODE - 웹 검색 쿼리 최적화")
+            print("="*80)
+            print(f"❓ 원본 질문: {question}\n")
+        
+        try:
+            # 쿼리 최적화 LLM 호출
+            query_rewriter = self._setup_query_rewriter()
+            optimized_query = query_rewriter.invoke({"question": question}).strip()
+            
+            if self.debug:
+                print(f"🔍 최적화된 검색 쿼리: {optimized_query}")
+                print(f"   → 이 쿼리로 웹 검색 수행합니다\n")
+        except Exception as e:
+            if self.debug:
+                print(f"⚠️ 쿼리 최적화 실패: {str(e)}")
+                print(f"   → 원본 질문으로 웹 검색 진행")
+            optimized_query = question
+        
+        return {
+            "question": optimized_query
+        }
+    
+    def _web_search_node(self, state: CRAGState) -> dict:
+        """웹 검색 노드 (최적화된 쿼리 사용, 웹 검색 결과를 우선순위 높게 배치)"""
+        question = state["question"]  # 이미 최적화된 쿼리
+        original_question = state.get("original_question", question)
         filtered_docs = state.get("filtered_documents", [])
         
         if self.debug:
             print("\n" + "="*80)
-            print("📍 [4-1/5] WEB SEARCH NODE - Tavily API로 웹 검색")
+            print("📍 [3-2/5] WEB SEARCH NODE - Tavily API로 웹 검색")
             print("="*80)
-            print(f"❓ 질문: {question}")
+            print(f"❓ 최적화된 검색 쿼리: {question}")
             print(f"📊 현재 보유 문서: {len(filtered_docs)}개\n")
         
         web_results = []
@@ -322,7 +380,7 @@ class LangGraphRAGPipeline:
             if self.debug:
                 print("🔍 Tavily API로 웹 검색 중...")
             
-            # Tavily API로 웹 검색 수행
+            # Tavily API로 웹 검색 수행 (최적화된 쿼리 사용)
             web_results = self.web_search.invoke(question)
             
             if self.debug:
@@ -335,6 +393,7 @@ class LangGraphRAGPipeline:
                     # 웹 검색 결과임을 명시
                     doc.metadata['source'] = doc.metadata.get('source', 'web')
                     doc.metadata['source_type'] = 'web'
+                    doc.metadata['search_query'] = question  # 사용된 검색 쿼리 기록
                     web_docs.append(doc)
                     if self.debug:
                         source = doc.metadata.get('source', 'web')
@@ -343,7 +402,6 @@ class LangGraphRAGPipeline:
                         print(f"       내용: {content_preview}...")
             
             # 웹 검색 결과를 우선순위 높게 배치 (앞에 배치)
-            # 웹 검색 결과가 있으면 내부 문서보다 우선순위 높게
             final_docs = web_docs + filtered_docs
             
             if self.debug:
@@ -367,7 +425,7 @@ class LangGraphRAGPipeline:
         
         if self.debug:
             print("\n" + "="*80)
-            print("📍 [4-2/5] GENERATE NODE - 최종 답변 생성")
+            print("📍 [4/5] GENERATE NODE - 최종 답변 생성")
             print("="*80)
             print(f"❓ 질문: {question}")
             print(f"📄 사용할 문서: {len(filtered_documents)}개\n")
@@ -392,16 +450,33 @@ class LangGraphRAGPipeline:
         if self.debug:
             print(f"📝 컨텍스트 크기: {len(context):,} 문자")
         
-        # 답변 생성 프롬프트
-        prompt = ChatPromptTemplate.from_messages([
-            ("system", """당신은 제공된 문서를 기반으로 질문에 답변하는 AI 어시스턴트입니다.
+        # 웹 검색 결과 포함 여부 확인
+        has_web_search = any(doc.metadata.get('source_type') == 'web' for doc in filtered_documents)
+        
+        # 답변 생성 프롬프트 (웹 검색 결과 포함 시 더 유연하게)
+        if has_web_search:
+            system_prompt = """당신은 제공된 문서를 기반으로 질문에 답변하는 AI 어시스턴트입니다.
+
+규칙:
+1. 제공된 문서(문맥)에 있는 정보를 우선적으로 사용하여 답변하세요.
+2. 웹 검색 결과를 포함합니다. 불완전한 정보라도 출처를 명시하고 조합하여 답변을 구성하세요.
+3. 여러 출처의 정보를 통합할 때는 각 출처를 명확히 표기하세요 (예: "ABC 출처에 따르면...", "OOO 웹사이트에서는...").
+4. 정보의 신뢰성이 낮거나 확인이 필요한 경우, 이를 명시하세요 (예: "해당 정보는 확인이 필요합니다").
+5. 완전히 다른 주제의 정보는 추측하지 마세요.
+6. 답변은 한국어로 명확하고 간결하게 작성하세요.
+7. 가능하면 문서의 내용을 인용하여 답변하세요."""
+        else:
+            system_prompt = """당신은 제공된 문서를 기반으로 질문에 답변하는 AI 어시스턴트입니다.
 
 규칙:
 1. 반드시 제공된 문서(문맥)에 있는 정보만을 사용하여 답변하세요.
 2. 문서에 없는 정보나 사실은 추측하지 마세요.
 3. 문서에 정보가 충분하지 않으면, "제공된 문서에는 이 정보가 없습니다"라고 답변하세요.
 4. 답변은 한국어로 명확하고 간결하게 작성하세요.
-5. 가능하면 문서의 내용을 인용하여 답변하세요."""),
+5. 가능하면 문서의 내용을 인용하여 답변하세요."""
+        
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", system_prompt),
             ("human", """문맥(참고 문서):
 {context}
 
@@ -473,6 +548,7 @@ class LangGraphRAGPipeline:
             
             initial_state = {
                 "question": query,
+                "original_question": query,
                 "documents": [],
                 "document_scores": [],
                 "filtered_documents": [],
@@ -531,6 +607,7 @@ class LangGraphRAGPipeline:
             
             initial_state = {
                 "question": query,
+                "original_question": query,
                 "documents": [],
                 "document_scores": [],
                 "filtered_documents": [],
