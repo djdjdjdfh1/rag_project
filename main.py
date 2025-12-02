@@ -87,12 +87,12 @@ def setup_rag_system(
     print("\n[3/5] Retriever 생성 중...")
     retriever = create_retriever(
         vectorstore,
-        k=10,
-        rerank_k=5,
-        use_reranking=True,
+        top_k=5,
+        score_threshold=0.5,
+        use_threshold=True,
         embedding_model=embedding_model
     )
-    print("✓ Retriever 생성 완료")
+    print("✓ Retriever 생성 완료 (top_k=5, score_threshold=0.5)")
     
     # 4. RAG 파이프라인 생성
     print("\n[4/5] LangGraph CRAG 파이프라인 생성 중...")

@@ -1,113 +1,101 @@
 """
 Retrieval 모듈
-Top-K 검색 및 cosine similarity 기반 reranking
+Top-K 검색 및 score threshold 기반 필터링
 """
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Optional, Dict, Any
 import numpy as np
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
 from langchain_core.retrievers import BaseRetriever
-from sklearn.metrics.pairwise import cosine_similarity
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
 
-class RerankingRetriever(BaseRetriever):
+class ThresholdRetriever(BaseRetriever):
     """
-    Reranking을 적용한 Retriever
+    Score threshold를 적용한 Retriever
     BaseRetriever를 상속받아 LangChain Runnable 인터페이스 구현
     """
     model_config = ConfigDict(arbitrary_types_allowed=True)
     
-    vectorstore: Chroma
-    k: int = 10
-    rerank_k: int = 5
-    embedding_model: Optional[object] = None
-    base_retriever: Optional[object] = None
+    # Pydantic 필드 선언
+    vectorstore: Chroma = Field(..., description="Chroma 벡터스토어")
+    top_k: int = Field(default=5, description="반환할 상위 문서 수")
+    score_threshold: float = Field(default=0.5, description="유사도 점수 임계값")
     
     def __init__(
         self,
         vectorstore: Chroma,
-        k: int = 10,
-        rerank_k: int = 5,
-        embedding_model=None,
+        top_k: int = 5,
+        score_threshold: float = 0.5,
         **kwargs
     ):
         """
         Args:
             vectorstore: Chroma 벡터스토어
-            k: 초기 검색할 문서 수
-            rerank_k: Reranking 후 반환할 문서 수
-            embedding_model: 임베딩 모델 (reranking용)
+            top_k: 반환할 상위 문서 수
+            score_threshold: 유사도 점수 임계값 (0.5 이상만 관련 문서로 인정)
         """
-        base_retriever = vectorstore.as_retriever(
-            search_type="similarity",
-            search_kwargs={"k": k}
-        )
         super().__init__(
             vectorstore=vectorstore,
-            k=k,
-            rerank_k=rerank_k,
-            embedding_model=embedding_model,
-            base_retriever=base_retriever,
+            top_k=top_k,
+            score_threshold=score_threshold,
             **kwargs
         )
     
     def _get_relevant_documents(self, query: str) -> List[Document]:
         """
         BaseRetriever의 추상 메서드 구현
-        쿼리에 대해 검색 및 reranking 수행
+        쿼리에 대해 검색 및 threshold 필터링 수행
         
         Args:
             query: 검색 쿼리
             
         Returns:
-            Reranking된 Document 리스트
+            Threshold 필터링된 Document 리스트 (최대 top_k개)
         """
-        # 초기 검색
-        docs = self.base_retriever.invoke(query)
+        # similarity_search_with_score로 점수와 함께 검색
+        # Chroma는 거리(distance)를 반환하므로, 유사도 점수로 변환 필요
+        # distance가 작을수록 유사도가 높음
+        results = self.vectorstore.similarity_search_with_score(query, k=self.top_k)
         
-        if len(docs) <= self.rerank_k:
-            return docs
+        # 거리를 유사도 점수로 변환 (1 - distance)
+        # Chroma의 거리는 보통 0~2 범위이므로, 유사도 = 1 - (distance / 2)
+        filtered_docs = []
+        for doc, distance in results:
+            # 거리를 유사도 점수로 변환 (cosine distance의 경우)
+            # cosine distance = 1 - cosine similarity
+            # 따라서 similarity = 1 - distance
+            similarity_score = 1.0 - distance if distance <= 1.0 else max(0.0, 1.0 - distance)
+            
+            # threshold 이상인 문서만 추가
+            if similarity_score >= self.score_threshold:
+                # 메타데이터에 점수 저장
+                doc.metadata['similarity_score'] = similarity_score
+                filtered_docs.append(doc)
         
-        # Reranking 수행
-        reranked_docs = self._rerank(query, docs)
-        
-        return reranked_docs[:self.rerank_k]
+        return filtered_docs
     
-    def _rerank(self, query: str, docs: List[Document]) -> List[Document]:
+    def retrieve_with_scores(self, query: str) -> List[Tuple[Document, float]]:
         """
-        Cosine similarity 기반 reranking
+        문서와 점수를 함께 반환하는 메서드
         
         Args:
             query: 검색 쿼리
-            docs: 검색된 문서 리스트
             
         Returns:
-            Reranking된 문서 리스트
+            (Document, similarity_score) 튜플 리스트
         """
-        if not self.embedding_model:
-            # 임베딩 모델이 없으면 원래 순서 반환
-            return docs
+        results = self.vectorstore.similarity_search_with_score(query, k=self.top_k)
         
-        # 쿼리 임베딩
-        query_embedding = np.array(self.embedding_model.embed_query(query))
-        query_embedding = query_embedding.reshape(1, -1)
-        
-        # 문서 임베딩 및 유사도 계산
-        doc_similarities = []
-        for doc in docs:
-            doc_embedding = np.array(self.embedding_model.embed_query(doc.page_content))
-            doc_embedding = doc_embedding.reshape(1, -1)
+        doc_scores = []
+        for doc, distance in results:
+            similarity_score = 1.0 - distance if distance <= 1.0 else max(0.0, 1.0 - distance)
             
-            # Cosine similarity 계산
-            similarity = cosine_similarity(query_embedding, doc_embedding)[0][0]
-            doc_similarities.append((doc, similarity))
+            if similarity_score >= self.score_threshold:
+                doc.metadata['similarity_score'] = similarity_score
+                doc_scores.append((doc, similarity_score))
         
-        # 유사도 기준으로 정렬 (내림차순)
-        doc_similarities.sort(key=lambda x: x[1], reverse=True)
-        
-        # Document만 반환
-        return [doc for doc, _ in doc_similarities]
+        return doc_scores
     
     def retrieve(self, query: str) -> List[Document]:
         """
@@ -124,9 +112,9 @@ class RerankingRetriever(BaseRetriever):
 
 def create_retriever(
     vectorstore: Chroma,
-    k: int = 10,
-    rerank_k: int = 5,
-    use_reranking: bool = True,
+    top_k: int = 5,
+    score_threshold: float = 0.5,
+    use_threshold: bool = True,
     embedding_model=None
 ) -> BaseRetriever:
     """
@@ -134,26 +122,25 @@ def create_retriever(
     
     Args:
         vectorstore: Chroma 벡터스토어
-        k: 초기 검색할 문서 수 (5-10 범위 권장)
-        rerank_k: Reranking 후 반환할 문서 수
-        use_reranking: Reranking 사용 여부
-        embedding_model: 임베딩 모델 (reranking용)
+        top_k: 반환할 상위 문서 수 (기본값: 5)
+        score_threshold: 유사도 점수 임계값 (기본값: 0.5)
+        use_threshold: Threshold 필터 사용 여부
+        embedding_model: 임베딩 모델 (호환성을 위해 유지, 현재는 사용 안 함)
         
     Returns:
         Retriever 객체
     """
-    if use_reranking and embedding_model:
-        return RerankingRetriever(
+    if use_threshold:
+        return ThresholdRetriever(
             vectorstore=vectorstore,
-            k=k,
-            rerank_k=rerank_k,
-            embedding_model=embedding_model
+            top_k=top_k,
+            score_threshold=score_threshold
         )
     else:
-        # 기본 retriever 사용
+        # 기본 retriever 사용 (threshold 없이)
         return vectorstore.as_retriever(
             search_type="similarity",
-            search_kwargs={"k": rerank_k}
+            search_kwargs={"k": top_k}
         )
 
 
