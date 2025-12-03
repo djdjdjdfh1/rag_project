@@ -165,7 +165,7 @@ def ingest_data(data_dir: str) -> List[Document]:
 
 if __name__ == "__main__":
     # 테스트
-    data_dir = "../data/Validation/01.원천데이터"
+    data_dir = "../data/Training/01.원천데이터"
     docs = ingest_data(data_dir)
     print(f"\nFirst document preview:")
     print(f"Content length: {len(docs[0].page_content)}")
