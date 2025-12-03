@@ -107,17 +107,25 @@ class HospitalHandler:
             return []
         
         hospitals = []
+        location_lower = location.lower()
+        
         for hospital in self.hospitals:
             address = self._get_hospital_address(hospital)
+            address_lower = address.lower()
             
-            # 위치 기반 필터링
-            if location.lower() in address.lower():
+            # 정확한 위치 기반 필터링: 주소에 검색어가 포함되어야 함
+            if location_lower in address_lower:
+                # 영업 중인 병원만 포함
+                status = hospital.get('trdstatenm', '')
+                if '폐업' in status or '폐지' in status:
+                    continue
+                
                 hospital_info = {
                     'name': hospital.get('bplcnm', 'Unknown'),
                     'address': address,
                     'phone': hospital.get('sitetel', 'Unknown'),
                     'district': location,
-                    'status': hospital.get('trdstatenm', 'Unknown'),
+                    'status': status,
                     'state': hospital.get('dtlstatenm', 'Unknown'),
                     'coordinates': {
                         'x': hospital.get('x', 'N/A'),
@@ -178,9 +186,13 @@ class HospitalHandler:
             limit: 반환 개수 제한
             
         Returns:
-            병원 정보 리스트
+            병원 정보 리스트 (최대 limit개)
         """
         hospitals = self.search_by_location(district)
+        
+        # 검색된 병원 수를 알려주고 제한된 개수만 반환
+        print(f"  찾은 병원: {len(hospitals)}개 중 상위 {min(limit, len(hospitals))}개 반환")
+        
         return hospitals[:limit]
     
     def get_statistics(self) -> Dict[str, Any]:
@@ -273,12 +285,21 @@ class HospitalHandler:
         }
         
         # 질문 분석 및 검색 수행
+        import re
         query_lower = query.lower()
         
-        # 1. 특정 병원명으로 검색
-        if any(keyword in query for keyword in ['병원', '수의사', '진료소']):
-            # 병원명 추출 시도
-            import re
+        # 지역명(구) 추출 - 우선 처리
+        district_match = re.search(r'([가-힣]+구)', query)
+        district = district_match.group(1) if district_match else None
+        
+        # 1. 지역명이 있으면 해당 지역 검색 (최우선)
+        if district:
+            print(f"지역 검색: {district}")
+            hospitals = self.get_nearby_hospitals(district, limit=10)
+            result['hospitals'] = hospitals
+        
+        # 2. 지역명이 없으면 특정 병원명으로 검색
+        elif any(keyword in query for keyword in ['병원', '수의사', '진료소']):
             hospital_name_match = re.search(r'([가-힣\w]+)\s*(병원|수의사|진료소)', query)
             
             if hospital_name_match:
@@ -286,29 +307,6 @@ class HospitalHandler:
                 print(f"병원명 검색: {hospital_name}")
                 hospitals = self.search_by_name(hospital_name)
                 result['hospitals'] = hospitals
-            else:
-                # 지역명으로 검색
-                district_match = re.search(r'(\w+구)', query)
-                if district_match:
-                    district = district_match.group(1)
-                    print(f"지역 검색: {district}")
-                    hospitals = self.get_nearby_hospitals(district, limit=10)
-                    result['hospitals'] = hospitals
-        
-        # 2. 지역별 검색
-        elif any(keyword in query for keyword in ['근처', '주변', '지역', '구', '동']):
-            import re
-            location_match = re.search(r'(\w+구)', query)
-            
-            if location_match:
-                location = location_match.group(1)
-                print(f"지역 검색: {location}")
-                hospitals = self.get_nearby_hospitals(location, limit=10)
-                result['hospitals'] = hospitals
-            else:
-                # 전체 통계 반환
-                stats = self.get_statistics()
-                result['statistics'] = stats
         
         # 3. 병원 정보 요청
         elif any(keyword in query for keyword in ['정보', '목록', '찾기', '검색']):
