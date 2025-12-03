@@ -19,7 +19,7 @@ from src.advanced_rag_pipeline import AdvancedRAGPipeline
 
 
 def setup_advanced_rag_system(
-    data_dir: str = "data/Validation/01.원천데이터",
+    data_dir: str = "data/raw/disease",
     persist_directory: str = "./chroma_db",
     collection_name: str = "rag_collection",
     embedding_model_type: str = "openai",
@@ -86,7 +86,7 @@ def setup_advanced_rag_system(
     print("\n[3/4] 고급 RAG 파이프라인 생성 중...")
     pipeline = AdvancedRAGPipeline(
         vectorstore=vectorstore,
-        hospital_csv_path="data/raw/hospital/서울시_동물병원_인허가_정보.csv",
+        hospital_json_path="data/raw/hospital/서울시_동물병원_인허가_정보.json",
         llm_model="gpt-4o-mini",
         score_threshold=0.6
     )

@@ -20,14 +20,14 @@ class AdvancedRAGPipeline:
     def __init__(
         self,
         vectorstore: Any,
-        hospital_csv_path: str = "data/raw/hospital/서울시_동물병원_인허가_정보.csv",
+        hospital_json_path: str = "data/raw/hospital/서울시_동물병원_인허가_정보.json",
         llm_model: str = "gpt-4o-mini",
         score_threshold: float = 0.6
     ):
         """
         Args:
             vectorstore: Chroma 벡터스토어
-            hospital_csv_path: 병원 정보 CSV 경로
+            hospital_json_path: 병원 정보 JSON 경로
             llm_model: LLM 모델명
             score_threshold: 의료 질문의 근거 충분도 기준점
         """
@@ -41,7 +41,7 @@ class AdvancedRAGPipeline:
             llm_model=llm_model,
             score_threshold=score_threshold
         )
-        self.hospital_handler = HospitalHandler(hospital_csv_path=hospital_csv_path)
+        self.hospital_handler = HospitalHandler(hospital_json_path=hospital_json_path)
         
         self.general_llm = ChatOpenAI(model=llm_model, temperature=0.0)
     
